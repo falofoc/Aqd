@@ -1880,6 +1880,7 @@ async function viewExamAdmin(eid) {
 const ATT_ST = {
   present: ['Present', 't-open'], excused: ['Absent · excused', 't-done'], unexcused: ['Absent · unexcused', 't-closed'],
   awaiting: ['Absent · awaiting decision', 't-late'], reply: ['Absent · awaiting reply', 't-upcoming'],
+  archived: ['Absent · no decision', 't-upcoming'],
 };
 const ATT_KIND = { excuse: 'Has an excuse', present: 'Says they were present', none: 'No excuse', notice: 'Told in advance' };
 const attTag = (x) => { const [t, c] = ATT_ST[x.status] || [x.status, '']; return `<span class="tag ${c}">${t}${x.missingDoc ? ' · no official document' : x.status === 'unexcused' && x.auto ? ' (no reply)' : ''}${x.corrected ? ' (corrected)' : ''}</span>`; };
@@ -1898,8 +1899,36 @@ async function viewAttAdmin() {
   const pol = A.policy, R = A.roster, byId = Object.fromEntries(R.map((r) => [r.id, r]));
   const active = R.filter((r) => r.active !== false);
   const absences = R.flatMap((r) => r.record.rows.filter((x) => x.status !== 'present' || x.corrected).map((x) => ({ ...x, r })));
-  const order = { awaiting: 0, reply: 1, unexcused: 2, excused: 3, present: 4 };
-  absences.sort((a, b) => order[a.status] - order[b.status] || (a.date < b.date ? 1 : -1));
+  const outsidePeriod = (date) => date < pol.from || date > pol.to;
+  const caseById = new Map(A.cases.map((c) => [c.id, c]));
+  for (const day of A.days.filter((d) => !d.cancelled && outsidePeriod(d.id))) {
+    for (const rid of day.absent) {
+      const r = byId[rid];
+      if (!r) continue;
+      const c = caseById.get(day.id + ':' + rid);
+      absences.push({ r, date: day.id, status: c?.decision || 'archived', corrected: c?.decision === 'present',
+        response: c?.response, note: c?.note, outsidePeriod: true });
+    }
+  }
+  const order = { awaiting: 0, reply: 1, unexcused: 2, excused: 3, present: 4, archived: 5 };
+  absences.sort((a, b) => Number(!!a.outsidePeriod) - Number(!!b.outsidePeriod) ||
+    order[a.status] - order[b.status] || b.date.localeCompare(a.date));
+  const statusesByDate = new Map();
+  for (const entry of absences) {
+    const counts = statusesByDate.get(entry.date) || new Map();
+    counts.set(entry.status, (counts.get(entry.status) || 0) + 1);
+    statusesByDate.set(entry.date, counts);
+  }
+  const statusSummary = (day) => {
+    const counts = statusesByDate.get(day.id);
+    if (!counts?.size || day.cancelled) return '—';
+    const labels = {
+      excused: 'بعذر', unexcused: 'بدون عذر', awaiting: 'بانتظار القرار',
+      reply: 'بانتظار الرد', present: 'صُحّح إلى حاضر', archived: 'دون قرار',
+    };
+    return [...counts].map(([status, count]) =>
+      `<span class="tag ${ATT_ST[status][1]}" lang="ar" dir="rtl">${labels[status]} · ${count}</span>`).join(' ');
+  };
   const notices = R.flatMap((r) => r.record.notices.map((n) => ({ ...n, r })));
   const nAwait = absences.filter((x) => x.status === 'awaiting').length, nOver = R.filter((r) => r.record.standing === 'over').length;
   const lvTag = { ok: ['Within limit', 't-open'], notice: ['Within limit', 't-open'], limit: ['Limit reached', 't-late'], over: ['Over the limit', 't-closed'] };
@@ -1907,6 +1936,13 @@ async function viewAttAdmin() {
   app.innerHTML = `<h1>Attendance · academic day</h1>${lockBar()}
   <div class="box"><div>Thursdays 9:00–12:00 · paper sheet signed in the hall, absences recorded here. Allowed: <b>${pol.allowed}</b> unexcused absence${pol.allowed === 1 ? '' : 's'} from ${attDate(pol.from)} to ${attDate(pol.to)}; lateness is not counted. Each trainee has a private link to see their record and reply within ${pol.replyDays} days; no reply = unexcused. You decide whether each absence is excused. Trainees must attach an official document to an excuse (sick leave, medical report, official assignment letter); you can mark an absence excused without one.</div></div>
   <div class="tiles"><div><b>${active.length}</b><span>trainees</span></div><div><b>${A.days.filter((d) => !d.cancelled).length}</b><span>days recorded</span></div><div><b>${nAwait}</b><span>awaiting your decision</span></div><div><b>${nOver}</b><span>over the limit</span></div></div>
+
+  <div class="card"><h3>Attendance register · <span lang="ar" dir="rtl">سجل الحضور والغياب</span></h3>
+   <p class="muted">Review recorded days, attached sheets and excuse decisions. Days outside the current period are excluded from trainee totals.</p>
+   <div class="tw"><table class="stack"><tr class="hd"><th>Day</th><th>Present</th><th>Recorded absent</th><th>Excuse status · <span lang="ar" dir="rtl">حالة العذر</span></th><th>Sheet</th><th></th></tr>
+   ${A.days.map((d) => `<tr data-day="${esc(d.id)}"><td class="ttl">${attDate(d.id)}${outsidePeriod(d.id) ? '<br><small class="muted">Outside current period</small>' : ''}</td>${d.cancelled ? '<td colspan="2"><span class="tag t-upcoming">No academic day</span></td>' : `<td data-label="Present">${d.present.length}</td><td data-label="Recorded absent">${d.absent.map((x) => esc(byId[x]?.name || '?')).join(', ') || '—'}</td>`}
+    <td data-label="Excuse status"><div class="row">${statusSummary(d)}</div></td><td data-label="Sheet">${d.sheet ? `<a href="/api/admin/att/day/${encodeURIComponent(d.id)}/sheet">📎 ${esc(d.sheetName)}</a>` : '—'}</td><td data-lock><div class="row"><button data-load>Edit</button><button data-del class="bad">Delete</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No days recorded yet</td></tr>'}
+   </table></div></div>
 
   <div class="card" data-lock id="rec"><h3>Record a day</h3>
    <div class="row"><label>Date<input type="date" id="rd" value="${defDate}" max="${A.today}"></label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rc" style="width:auto"> No academic day (cancelled / holiday)</label></div>
@@ -1918,7 +1954,7 @@ async function viewAttAdmin() {
 
   <div class="card"><h3>Absences <small class="muted">awaiting your decision first</small></h3>
    <div class="tw"><table class="stack"><tr class="hd"><th>Trainee</th><th>Day</th><th>Status</th><th>Trainee's reply</th><th>Decision</th></tr>
-   ${absences.map((x) => `<tr data-rid="${x.r.id}" data-date="${x.date}"><td class="ttl">${esc(x.r.name)} <small class="muted">${esc(x.r.level)}</small></td><td data-label="Day">${attDate(x.date)}</td><td data-label="Status">${attTag(x)}${x.status === 'reply' ? `<br><small class="muted">reply by ${attDate(new Date(x.deadline).toISOString().slice(0, 10))}</small>` : ''}</td>
+   ${absences.map((x) => `<tr data-rid="${x.r.id}" data-date="${x.date}"><td class="ttl">${esc(x.r.name)} <small class="muted">${esc(x.r.level)}</small></td><td data-label="Day">${attDate(x.date)}${x.outsidePeriod ? '<br><small class="muted">Outside current period</small>' : ''}</td><td data-label="Status">${attTag(x)}${x.status === 'reply' ? `<br><small class="muted">reply by ${attDate(new Date(x.deadline).toISOString().slice(0, 10))}</small>` : ''}</td>
     <td data-label="Reply">${x.response ? `<b>${esc(ATT_KIND[x.response.kind])}</b>${x.response.text ? `<br>${esc(x.response.text)}` : ''}${x.response.fileName ? `<br><a href="/api/admin/att/file/${encodeURIComponent(x.date + ':' + x.r.id)}">📎 ${esc(x.response.fileName)}</a>` : ''}` : '<span class="muted">—</span>'}</td>
     <td data-label="Decision" data-lock><div class="row"><button data-d="excused">Excused</button><button data-d="unexcused" class="bad">Unexcused</button><button data-d="present">Was present</button>${x.status === 'excused' || (x.status === 'unexcused' && !x.auto) || x.corrected ? '<button data-d="">Undo</button>' : ''}</div><input class="dn" placeholder="Note to the trainee (optional)" value="${esc(x.note || '')}"></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No absences recorded</td></tr>'}
    </table></div>
@@ -1930,12 +1966,6 @@ async function viewAttAdmin() {
     <td data-label="Attended">${r.record.attended} / ${r.record.held}</td><td data-label="Unexcused"><b>${r.record.counted}</b> / ${pol.allowed}</td><td data-label="Status"><span class="tag ${lvTag[r.record.standing][1]}">${lvTag[r.record.standing][0]}</span></td>
     <td data-label="Link" class="row"><button data-copy>Copy</button><a class="btn" target="_blank" rel="noopener" href="${waUrl(r, attMsgLink(r))}">WhatsApp</a>${r.email ? `<a class="btn" href="${mailUrl(r, 'Academic day attendance – your private link', attMsgLink(r))}">Email</a>` : ''}</td>
     <td data-lock><button data-edit>Edit</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No trainees yet</td></tr>'}
-   </table></div></div>
-
-  <div class="card" data-lock><h3>Recorded days</h3>
-   <div class="tw"><table class="stack"><tr class="hd"><th>Day</th><th>Present</th><th>Absent</th><th>Sheet</th><th></th></tr>
-   ${A.days.map((d) => `<tr data-day="${d.id}"><td class="ttl">${attDate(d.id)}</td>${d.cancelled ? '<td colspan="2"><span class="tag t-upcoming">No academic day</span></td>' : `<td data-label="Present">${d.present.length}</td><td data-label="Absent">${d.absent.map((x) => esc(byId[x]?.name || '?')).join(', ') || '—'}</td>`}
-    <td data-label="Sheet">${d.sheet ? `<a href="/api/admin/att/day/${d.id}/sheet">📎 ${esc(d.sheetName)}</a>` : '—'}</td><td class="row"><button data-load>Edit</button><button data-del class="bad">Delete</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No days recorded yet</td></tr>'}
    </table></div></div>
 
   <div class="card" data-lock><h3>Add trainees</h3><p class="muted">One per line: <code>number | name | level | mobile | email</code> (mobile and email optional; used for WhatsApp and email). A line with an existing number updates that trainee.</p>
