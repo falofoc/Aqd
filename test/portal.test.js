@@ -90,19 +90,19 @@ test('register → activate → submit → grade', async () => {
       cookie: tr, body: Buffer.from('%PDF'), headers: { 'X-File-Name': 'late.pdf' },
     })).data;
     assert.equal(late.late, true);
-    assert.deepEqual((await review('students')).data, []);
-    assert.deepEqual((await review('submissions')).data, []);
-    assert.deepEqual((await review('submissions/' + rq.id)).data, []);
+    assert.equal((await review('students')).data[0].id, users[0].id);
+    const visible = (await review('submissions')).data;
+    assert.equal(visible.length, 2);
+    assert.equal(visible.find(x => x.id === late.id).submittedAt, late.submittedAt);
+    assert.equal(visible.find(x => x.id === late.id).late, true);
+    assert.equal((await review('submissions/' + rq.id)).data[0].grade.total, 73);
     for (const file of [sub, late]) {
       const url = 'submissions/' + file.id + '/file';
-      assert.equal((await call(url, { cookie })).status, 404);
-      assert.equal((await call(url, { cookie: admin })).status, 200);
-      assert.equal((await call(url, { cookie: tr })).status, 200);
-      assert.equal((await review('grade/' + file.id, { ratings: ['excellent'] })).status, 404);
-      assert.equal((await review('reject/' + file.id, { reason: 'Retry' })).status, 404);
+      for (const viewer of [cookie, admin, tr]) assert.equal((await call(url, { cookie: viewer })).status, 200);
     }
-    assert.equal((await call('admin/submissions', { cookie: admin })).data.length, 2);
-    assert.equal((await call('admin/grade/' + late.id, { cookie: admin, body: { ratings: ['excellent'] } })).data.grade.total, 95);
+    const ordinaryGrade = (await review('grade/' + late.id, { ratings: ['excellent'] })).data;
+    assert.equal(ordinaryGrade.grade.total, 95);
+    assert.equal(ordinaryGrade.submittedAt, late.submittedAt);
     const pending = { email: 'pending@x.sa', password: 'student-pass' };
     await call('register', { body: { ...pending, name: 'Student', level: 'R1', scfhs: '4' } });
     const student = (await review('students')).data.find(u => u.email === pending.email);
@@ -344,7 +344,9 @@ test('multi-item requirements, session note, and reject & resubmit', async () =>
 
 test('VIP trainees can upload outside the submission window', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-'));
-  const srv = createApp({ dataDir: dir, adminEmail: 'a@x.sa', adminPassword: 'adminpass' });
+  const { FileStore } = require('../lib/file-store');
+  const store = new FileStore(dir);
+  const srv = createApp({ store, adminEmail: 'a@x.sa', adminPassword: 'adminpass' });
   await new Promise((r) => srv.listen(0, r));
   const base = `http://localhost:${srv.address().port}/api/`;
   const call = async (p, { body, cookie, headers = {} } = {}) => {
@@ -368,6 +370,60 @@ test('VIP trainees can upload outside the submission window', async () => {
     assert.equal((await up()).status, 200);
     await call('admin/users/' + uid, { cookie: admin, body: { vip: false } });
     assert.equal((await up()).status, 403);
+
+    const { temporary } = (await call('admin/evaluator-password', { cookie: admin, body: {} })).data;
+    const evaluator = (await call('login', { body: {
+      email: 'noha.saleh2022@gmail.com', password: temporary, newPassword: 'only-for-testing',
+    } })).cookie;
+    const list = async (cookie = evaluator) => (await call('admin/submissions/r1-019', { cookie })).data[0];
+    const setAccess = vip => call('admin/users/' + uid, { cookie: admin, body: { vip } });
+    const setDates = days => call('admin/requirements/r1-019', { cookie: admin, body: {
+      openAt: new Date(Date.now() - 30 * 864e5), closeAt: new Date(Date.now() - days * 864e5), lateDays: 7,
+    } });
+    const assertPrivate = s => {
+      assert.equal(s.late, true);
+      assert.equal(s.fileName, s.rejected ? null : 'logbook.pdf');
+      for (const field of ['submittedAt', 'history', 'vip', 'privateUploadTime']) assert.ok(!(field in s));
+    };
+    await setAccess(true);
+    await setDates(-1);
+    const onTime = (await up()).data;
+    assert.equal((await list()).submittedAt, onTime.submittedAt);
+    await setDates(1);
+    const late = (await up()).data;
+    await setAccess(false);
+    assertPrivate(await list());
+    assert.equal((await list()).timeliness, 5);
+    assert.equal((await list(admin)).submittedAt, late.submittedAt);
+    assert.equal((await call('submissions/' + late.id + '/file', { cookie: evaluator })).status, 200);
+    const req = (await call('requirements', { cookie: tr })).data.find(r => r.id === 'r1-019');
+    assert.equal(req.submissions[0].submittedAt, late.submittedAt);
+    const grade = await call('admin/grade/' + late.id, { cookie: evaluator, body: {
+      ratings: req.rubric.map(() => 'excellent'),
+    } });
+    assertPrivate(grade.data);
+    assert.equal(grade.data.grade.total, 95);
+    assert.equal((await list()).grade.total, 95);
+    const rejected = await call('admin/reject/' + late.id, { cookie: evaluator, body: { reason: 'Replace' } });
+    assert.equal(rejected.data.rejected, true);
+    assertPrivate(rejected.data);
+    // An ordinary resubmission must not inherit the prior upload's privacy flag.
+    const replacement = (await up()).data;
+    assert.equal((await list()).submittedAt, replacement.submittedAt);
+    assert.ok(!('history' in await list()));
+    await setDates(10);
+    await setAccess(true);
+    const closed = (await up()).data;
+    assertPrivate(await list());
+    assert.equal((await list()).timeliness, 0);
+    // Simulate an older record with no snapshot, both before and after revocation.
+    const legacy = await store.get('submissions', closed.id);
+    delete legacy.privateUploadTime;
+    delete legacy.history;
+    await store.put('submissions', legacy);
+    assertPrivate(await list());
+    await setAccess(false);
+    assertPrivate(await list());
   } finally { srv.close(); }
 });
 

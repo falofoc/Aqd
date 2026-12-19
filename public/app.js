@@ -417,7 +417,7 @@ async function viewStudents(reports) {
     const avg = graded.length ? (graded.reduce((sum,s) => sum + s.grade.total, 0) / graded.length).toFixed(1) : '—';
     return `<div class="card"><h3>${esc(u.name)} · ${esc(u.level)}</h3>
       <p>${esc(u.email)} · ${esc(u.status)} · SCFHS ${esc(u.scfhs)}</p>
-      ${!reports && u.status === 'active' ? `<button data-reset="${u.id}">Reset password</button>` : ''}
+      ${!reports && u.canReset ? `<button data-reset="${u.id}">Reset password</button>` : ''}
       ${!reports && u.status === 'pending' ? `<button data-activate="${u.id}">Activate membership</button>` : ''}
       ${reports ? `<p>Average score: ${avg} · Graded: ${graded.length} · Pending: ${files.filter(s => !s.grade && !s.rejected).length} · Rejected: ${files.filter(s => s.rejected).length}</p>` : ''}
       <a href="#admin/student/${u.id}">Files and evaluations (${files.length}) →</a></div>`;
@@ -494,11 +494,11 @@ async function viewSubs(filter = '', student = '') {
   const draw = () => {
     const g = $('#fg').value, lv = $('#fl').value;
     const st = (s) => (s.rejected ? 'rej' : s.grade ? 'done' : 'new');
-    const rows = subs.filter((s) => (!student || s.userId === student) && (!g || st(s) === g) && (!lv || R[s.reqId]?.level === lv)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    const rows = subs.filter((s) => (!student || s.userId === student) && (!g || st(s) === g) && (!lv || R[s.reqId]?.level === lv)).sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
     $('#t').innerHTML = `<tr class="hd"><th>Trainee</th><th>Requirement</th><th>Submission</th><th class="n">Score</th><th></th></tr>` + (rows.map((s) => `<tr><td class="ttl">${esc(s.user.name)} <small class="muted">${s.user.level}</small></td>
      <td data-label="Requirement">${esc(R[s.reqId]?.title)}${R[s.reqId]?.slots > 1 ? ` <small class="muted">· ${esc(slotLabel(R[s.reqId], s.slot || 1))}</small>` : ''}</td>
-     <td data-label="Submission">${s.rejected ? `<span class="tag t-closed">Rejected</span><br><small class="muted">${esc(s.rejectReason)}</small>` : `<a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a><br><small>${fmt(s.submittedAt)}</small> ${s.late ? '<span class="tag t-late">Late</span>' : ''}`}</td>
-     <td class="n" data-label="Score">${s.grade ? `${s.grade.total}<br><small>${esc(s.grade.band)}</small><br><small>${esc(s.grade.byName || s.grade.by)} · ${fmt(s.grade.at)}</small>` : '—'}</td><td>${s.rejected ? '<small class="muted">Waiting for a new file</small>' : `<button data-id="${s.id}">${readOnlyGrade(s) ? 'View' : s.grade ? 'Edit' : 'Grade'}</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing here</td></tr>');
+     <td data-label="Submission">${s.rejected ? `<span class="tag t-closed">Rejected</span><br><small class="muted">${esc(s.rejectReason)}</small>` : `<a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a>${s.submittedAt ? `<br><small>${fmt(s.submittedAt)}</small>` : ''} ${s.late ? '<span class="tag t-late">Late</span>' : ''}`}</td>
+     <td class="n" data-label="Score">${s.grade ? `${s.grade.total}<br><small>${esc(s.grade.band)}</small><br><small>Graded by ${esc(s.grade.byName || s.grade.by)} · ${fmt(s.grade.at)}</small>` : '—'}</td><td>${s.rejected ? '<small class="muted">Waiting for a new file</small>' : `<button data-id="${s.id}">${readOnlyGrade(s) ? 'View' : s.grade ? 'Edit' : 'Grade'}</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing here</td></tr>');
     $('#t').querySelectorAll('button').forEach((b) => b.onclick = () => grade(subs.find((s) => s.id === b.dataset.id), R));
   };
   $('#fg').onchange = $('#fl').onchange = draw; draw();
@@ -512,13 +512,19 @@ async function rejectSub(sid) {
   catch (e) { alert(e.message); }
 }
 
+function submissionDetails(s) {
+  const time = s.submittedAt ? ` · ${fmt(s.submittedAt)}` : '';
+  const status = s.late ? ' <span class="tag t-late">Late</span>' : '';
+  return `<p>${esc(s.user.name)} · <a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a>${time}${status}</p>`;
+}
+
 // Grading with the program's official form: tap a rating per item (or marks per section); the score updates live.
 function gradeWithForm(s, r, t) {
   const f = r.form, prev = s.grade?.kind === 'form' ? s.grade.responses : {};
   const resp = { ...prev };
   const top = f.scale ? Math.max(...f.scale.map((x) => x[0])) : 0;
   $('#dlgBody').innerHTML = `<h2>${esc(r.title)}${r.slots > 1 ? ` · ${esc(slotLabel(r, s.slot || 1))}` : ''}</h2>
-   <p>${esc(s.user.name)} · <a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a> · ${fmt(s.submittedAt)}</p>
+   ${submissionDetails(s)}
    ${s.note ? `<div class="box">Trainee's note: ${esc(s.note)}</div>` : ''}
    <div class="fm-head"><b>${esc(f.title)}</b><span class="muted">${formExplain(f)}</span>
      ${f.scale ? `<div class="fm-legend">${f.scale.map((x) => `<span><b>${x[0]}</b> ${esc(x[1])}</span>`).join('')}${f.na ? '<span><b>N/A</b> not applicable</span>' : ''}</div>` : ''}</div>
@@ -567,9 +573,9 @@ function gradeWithForm(s, r, t) {
 function grade(s, R) {
   const r = R[s.reqId];
   const lateDays = (new Date(s.submittedAt) - new Date(r.closeAt)) / 864e5;
-  const t = lateDays <= 0 ? 10 : lateDays <= 7 ? 5 : 0;
+  const t = s.timeliness ?? (lateDays <= 0 ? 10 : lateDays <= 7 ? 5 : 0);
   if (r.form) return gradeWithForm(s, r, t);
-  $('#dlgBody').innerHTML = `<h2>${esc(r.title)}${r.slots > 1 ? ` · ${esc(slotLabel(r, s.slot || 1))}` : ''}</h2><p>${esc(s.user.name)} · <a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a> · ${fmt(s.submittedAt)}</p>
+  $('#dlgBody').innerHTML = `<h2>${esc(r.title)}${r.slots > 1 ? ` · ${esc(slotLabel(r, s.slot || 1))}` : ''}</h2>${submissionDetails(s)}
    ${s.note ? `<div class="box">Trainee's note: ${esc(s.note)}</div>` : ''}
    <div class="tw"><table class="stack"><tr class="hd"><th>Criterion</th><th class="n">Max</th><th>Rating</th><th class="n">Score</th></tr>
    ${r.rubric.map((c, i) => `<tr><td class="ttl">${esc(c.name)}</td><td class="n" data-label="Max">${c.max}</td><td data-label="Rating"><select data-i="${i}">${RATE.map(([k, v]) => `<option value="${k}" ${s.grade?.items[i]?.rating === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td><td class="n" data-label="Score" data-o></td></tr>`).join('')}
