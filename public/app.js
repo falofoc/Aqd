@@ -30,12 +30,16 @@ const toLocalInput = (d) => d ? new Date(new Date(d).getTime() + 3 * 3600000).to
 const fromLocalInput = (v) => v ? new Date(v + ':00+03:00').toISOString() : null;
 const errBox = (e) => { $('#e').innerHTML = `<div class="err">${esc(e.message || e)}</div>`; };
 
+const portalHome = u => u.role === 'admin' ? '#admin/users' : u.role === 'evaluator' ? '#admin/pending' : '#dash';
+const reviewPages = [['admin/students', 'Students'], ['admin/pending', 'Pending evaluations'],
+  ['admin/completed', 'Completed evaluations'], ['admin/reports', 'Reports']];
+
 function nav() {
   const h = (location.hash || '#').slice(1);
   const inPortal = PORTAL_ROUTES.includes(h) || h.startsWith('admin/');
   const site = [['', 'Home'], ['about', 'About'], ['specialty', 'The Specialty'], ['program', 'Training Program'], ['competencies', 'Competencies'], ['research', 'Research'], ['assessment', 'Assessment & Exams'], ['resources', 'Resources']];
   const portal = [['portal', 'Overview'], ['catalog', 'Requirements'], ['guide', 'Guide'], ['exam', 'Exams'],
-    ...(!ME ? [] : ME.role === 'admin' ? [['admin/users', 'Trainees'], ['admin/reqs', 'Manage requirements'], ['admin/subs', 'Submissions'], ['admin/exams', 'Exam results'], ['admin/att', 'Attendance']] : [['dash', 'My requirements']])];
+    ...(!ME ? [] : ME.role === 'admin' ? [['admin/users', 'Trainees'], ['admin/reqs', 'Manage requirements'], ['admin/subs', 'Submissions'], ['admin/exams', 'Exam results'], ['admin/att', 'Attendance']] : ME.role === 'evaluator' ? reviewPages : [['dash', 'My requirements']])];
   $('#nav').innerHTML = site.map(([k, t]) => `<a href="#${k}" class="${k === h ? 'on' : ''}">${t}</a>`).join('') +
     `<a href="#portal" class="portal-link ${inPortal ? 'on' : ''}">Trainee Portal</a>`;
   $('#subnav').hidden = !inPortal;
@@ -56,7 +60,17 @@ function viewLogin() {
   <p class="muted">No account? <a href="#register">Register as a trainee</a> — the administration activates it after review.</p></div>`;
   $('#f').onsubmit = async (ev) => {
     ev.preventDefault();
-    try { const u = await api('login', { body: Object.fromEntries(new FormData(ev.target)) }); ME = null; location.hash = u.role === 'admin' ? '#admin/users' : '#dash'; }
+    try {
+      const u = await api('login', { body: Object.fromEntries(new FormData(ev.target)) });
+      if (u.changeRequired) {
+        if (!$('#newPassword')) $('#e').insertAdjacentHTML('beforebegin',
+          '<label>Choose a new password (at least 12 characters)<input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="12" required></label>');
+        $('#newPassword').focus();
+        return;
+      }
+      ME = null;
+      location.hash = portalHome(u);
+    }
     catch (e) { errBox(e); }
   };
 }
@@ -240,19 +254,37 @@ function applyLock(root = app) {
 
 async function viewUsers() {
   const [users, { closedLevels }] = await Promise.all([api('admin/users'), api('registration')]);
+  const evaluator = users.find(u => u.evaluatorEligible);
   const st = { pending: ['Awaiting activation', 't-late'], active: ['Active', 't-open'], disabled: ['Disabled', 't-closed'] };
-  app.innerHTML = `<h1>Trainees</h1>${lockBar()}<div class="box">New registrations are listed first. Check the SCFHS number, then activate the account and set the level.</div>
+  app.innerHTML = `<h1>Trainees</h1>${lockBar()}
+  ${!evaluator || evaluator.role === 'evaluator' ? `<div class="card" data-lock><button id="issue">${evaluator ? 'Reset evaluator password' : 'Create Noha’s evaluator account'}</button></div>` : ''}<div class="box">New registrations are listed first. Check the SCFHS number, then activate the account and set the level.</div>
   <div class="card" data-lock><h3>Registration open for</h3><div class="row" id="reg">${['R1', 'R2', 'R3', 'R4'].map((l) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" value="${l}" style="width:auto" ${closedLevels.includes(l) ? '' : 'checked'}> ${l}</label>`).join('')}</div><p class="muted">Unticked levels cannot register. Existing accounts are not affected.</p></div>
   <div class="tw card" data-lock><table class="stack"><tr class="hd"><th>Name</th><th>Email / mobile</th><th>SCFHS no.</th><th>Level</th><th>Status</th><th>VIP</th><th></th></tr>
   ${users.sort((a, b) => (a.status === 'pending' ? -1 : 0) - (b.status === 'pending' ? -1 : 0)).map((u) => `<tr data-id="${u.id}"><td class="ttl">${esc(u.name)}</td><td data-label="Email / mobile">${esc(u.email)}<br>${esc(u.phone)}</td><td data-label="SCFHS no.">${esc(u.scfhs)}</td>
    <td data-label="Level"><select data-lv>${LEVEL_OPTS(u.level)}</select></td>
    <td data-label="Status"><span class="tag ${st[u.status][1]}">${st[u.status][0]}</span></td>
    <td data-label="VIP"><label style="display:flex;gap:6px;align-items:center;font-weight:600" title="Can upload at any time"><input type="checkbox" data-vip style="width:auto" ${u.vip ? 'checked' : ''}> VIP</label></td>
-   <td class="row">${u.status !== 'active' ? '<button class="pri" data-s="active">Activate</button>' : '<button class="bad" data-s="disabled">Disable</button>'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No trainees yet</td></tr>'}
+   <td class="row">${u.evaluatorEligible && (u.status === 'active' || u.role === 'evaluator') ?
+     `<button data-evaluator>${u.role === 'evaluator' ? 'Revoke evaluator' : 'Grant evaluator'}</button>` : ''}${u.status !== 'active' ? '<button class="pri" data-s="active">Activate</button>' : '<button class="bad" data-s="disabled">Disable</button>'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No trainees yet</td></tr>'}
   </table></div>`;
+  if ($('#issue')) $('#issue').onclick = async function () {
+    if (!confirm('Confirm identity for noha.saleh2022@gmail.com. Issue a temporary password and invalidate any previous login?')) return;
+    this.disabled = true;
+    try {
+      const result = await api('admin/evaluator-password', { body: { account: evaluator?.id } });
+      prompt('Share privately with Noha. Shown once, expires in 24 hours. Change required at sign-in.', result.temporary);
+      await route();
+    } catch (e) { alert(e.message); this.disabled = false; }
+  };
   $('#reg').onchange = () => api('admin/registration', { body: { closedLevels: [...$('#reg').querySelectorAll('input:not(:checked)')].map((x) => x.value) } }).catch((e) => alert(e.message));
   app.querySelectorAll('tr[data-id]').forEach((tr) => {
     const save = (b) => api('admin/users/' + tr.dataset.id, { body: b }).then(route).catch((e) => alert(e.message));
+    const grant = $('[data-evaluator]', tr);
+    if (grant) grant.onclick = () => {
+      const user = users.find(u => u.id === tr.dataset.id);
+      const enable = user.role !== 'evaluator';
+      if (confirm(enable ? `Have you independently verified that ${user.email} controls this account? This grants access to all trainee files and evaluations.` : 'Revoke evaluator access and sign out this user?')) save({ evaluator: enable });
+    };
     tr.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => save({ status: b.dataset.s, level: $('[data-lv]', tr).value }));
     $('[data-lv]', tr).onchange = (e) => save({ level: e.target.value });
     $('[data-vip]', tr).onchange = (e) => save({ vip: e.target.checked });
@@ -318,20 +350,59 @@ function editReq(r) {
   $('#dlg').showModal();
 }
 
-async function viewSubs() {
+async function viewStudents(reports) {
+  const [students, subs] = await Promise.all([api('admin/students'), api('admin/submissions')]);
+  students.sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
+  app.innerHTML = `<h1>${reports ? 'Reports' : 'Students'}</h1>` + (students.map(u => {
+    const files = subs.filter(s => s.userId === u.id);
+    const graded = files.filter(s => s.grade);
+    const avg = graded.length ? (graded.reduce((sum,s) => sum + s.grade.total, 0) / graded.length).toFixed(1) : '—';
+    return `<div class="card"><h3>${esc(u.name)} · ${esc(u.level)}</h3>
+      <p>${esc(u.email)} · ${esc(u.status)} · SCFHS ${esc(u.scfhs)}</p>
+      ${!reports && u.status === 'pending' ? `<button data-activate="${u.id}">Activate membership</button>` : ''}
+      ${reports ? `<p>Average score: ${avg} · Graded: ${graded.length} · Pending: ${files.filter(s => !s.grade && !s.rejected).length} · Rejected: ${files.filter(s => s.rejected).length}</p>` : ''}
+      <a href="#admin/student/${u.id}">Files and evaluations (${files.length}) →</a></div>`;
+  }).join('') || '<p>No students yet</p>');
+  app.querySelectorAll('[data-activate]').forEach(button => button.onclick = async () => {
+    const student = students.find(u => u.id === button.dataset.activate);
+    if (!confirm(`Activate ${student.name} (${student.email})?`)) return;
+    button.disabled = true;
+    try { await api('admin/activate/' + student.id, { body: {} }); await route(); }
+    catch (e) { alert(e.message); button.disabled = false; }
+  });
+}
+
+const readOnlyGrade = s => ME.role === 'evaluator' && (s.userId === ME.id || (s.grade && s.grade.byId !== ME.id));
+
+function showEvaluation(s) {
+  if (ME.role === 'evaluator') $('#rm')?.remove();
+  if (readOnlyGrade(s)) {
+    $('#sv').remove();
+    $('#rej').remove();
+    $('#x').textContent = 'Close';
+    $('#dlgBody').querySelectorAll('input, select, textarea, button:not(#x)').forEach(el => el.disabled = true);
+  }
+  $('#dlg').showModal();
+}
+
+async function viewSubs(filter = '', student = '') {
   const [subs, reqs] = await Promise.all([api('admin/submissions'), api('requirements')]);
   const R = Object.fromEntries(reqs.map((r) => [r.id, r]));
-  app.innerHTML = `<h1>Submissions</h1>
+  app.innerHTML = `<h1>${filter === 'new' ? 'Pending evaluations' : filter === 'done' ? 'Completed evaluations' : 'Submissions'}</h1>
   <div class="filters"><select id="fg"><option value="">All</option><option value="new">Awaiting grading</option><option value="done">Graded</option><option value="rej">Rejected</option></select><select id="fl"><option value="">All levels</option>${LEVEL_OPTS()}</select></div>
   <div class="card tw"><table id="t" class="stack"></table></div>`;
+  if (filter) {
+    $('#fg').value = filter;
+    $('#fg').hidden = true;
+  }
   const draw = () => {
     const g = $('#fg').value, lv = $('#fl').value;
     const st = (s) => (s.rejected ? 'rej' : s.grade ? 'done' : 'new');
-    const rows = subs.filter((s) => (!g || st(s) === g) && (!lv || R[s.reqId]?.level === lv)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    const rows = subs.filter((s) => (!student || s.userId === student) && (!g || st(s) === g) && (!lv || R[s.reqId]?.level === lv)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
     $('#t').innerHTML = `<tr class="hd"><th>Trainee</th><th>Requirement</th><th>Submission</th><th class="n">Score</th><th></th></tr>` + (rows.map((s) => `<tr><td class="ttl">${esc(s.user.name)} <small class="muted">${s.user.level}</small></td>
      <td data-label="Requirement">${esc(R[s.reqId]?.title)}${R[s.reqId]?.slots > 1 ? ` <small class="muted">· ${esc(slotLabel(R[s.reqId], s.slot || 1))}</small>` : ''}</td>
      <td data-label="Submission">${s.rejected ? `<span class="tag t-closed">Rejected</span><br><small class="muted">${esc(s.rejectReason)}</small>` : `<a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a><br><small>${fmt(s.submittedAt)}</small> ${s.late ? '<span class="tag t-late">Late</span>' : ''}`}</td>
-     <td class="n" data-label="Score">${s.grade ? `${s.grade.total}<br><small>${esc(s.grade.band)}</small>` : '—'}</td><td>${s.rejected ? '<small class="muted">Waiting for a new file</small>' : `<button data-id="${s.id}">${s.grade ? 'Edit' : 'Grade'}</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing here</td></tr>');
+     <td class="n" data-label="Score">${s.grade ? `${s.grade.total}<br><small>${esc(s.grade.band)}</small><br><small>${esc(s.grade.byName || s.grade.by)} · ${fmt(s.grade.at)}</small>` : '—'}</td><td>${s.rejected ? '<small class="muted">Waiting for a new file</small>' : `<button data-id="${s.id}">${readOnlyGrade(s) ? 'View' : s.grade ? 'Edit' : 'Grade'}</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing here</td></tr>');
     $('#t').querySelectorAll('button').forEach((b) => b.onclick = () => grade(subs.find((s) => s.id === b.dataset.id), R));
   };
   $('#fg').onchange = $('#fl').onchange = draw; draw();
@@ -394,7 +465,7 @@ function gradeWithForm(s, r, t) {
       $('#dlg').close(); route();
     } catch (e) { errBox(e); }
   };
-  $('#dlg').showModal();
+  showEvaluation(s);
 }
 
 function grade(s, R) {
@@ -425,7 +496,7 @@ function grade(s, R) {
     try { await api('admin/grade/' + s.id, { body: { ratings, feedback: $('#fb').value } }); $('#dlg').close(); route(); }
     catch (e) { errBox(e); }
   };
-  $('#dlg').showModal();
+  showEvaluation(s);
 }
 
 // ---------- Board website ----------
@@ -450,7 +521,7 @@ function pageHead(kicker, title, text) {
 }
 
 function viewHome() {
-  const portalHref = ME ? (ME.role === 'admin' ? '#admin/users' : '#dash') : '#portal';
+  const portalHref = ME ? (portalHome(ME)) : '#portal';
   app.innerHTML = `
   <section class="hero"><div class="sec">
     <div style="display:grid;gap:14px"><span class="kicker">${esc(S.hero.kicker)}</span>
@@ -633,7 +704,7 @@ function viewPortal() {
   <div class="grid3">
     <a class="tile" href="#catalog" style="text-decoration:none;color:inherit"><h3>Requirements R1–R4 →</h3><p class="muted">Every requirement with its window, file type, steps and grading criteria.</p></a>
     <a class="tile" href="#guide" style="text-decoration:none;color:inherit"><h3>Trainee guide →</h3><p class="muted">How submission windows, lateness and grading work.</p></a>
-    ${ME ? `<a class="tile" href="${ME.role === 'admin' ? '#admin/users' : '#dash'}" style="text-decoration:none;color:inherit"><h3>${ME.role === 'admin' ? 'Administration' : 'My requirements'} →</h3><p class="muted">Signed in as ${esc(ME.name)}.</p></a>`
+    ${ME ? `<a class="tile" href="${portalHome(ME)}" style="text-decoration:none;color:inherit"><h3>${ME.role === 'admin' ? 'Administration' : ME.role === 'evaluator' ? 'Evaluations' : 'My requirements'} →</h3><p class="muted">Signed in as ${esc(ME.name)}.</p></a>`
       : '<a class="tile" href="#register" style="text-decoration:none;color:inherit"><h3>Register / sign in →</h3><p class="muted">Register with your SCFHS number; the administration activates your account.</p></a>'}
   </div>`;
 }
@@ -1901,6 +1972,11 @@ async function route() {
     if (h.startsWith('att/')) return await viewAtt(h.slice(4));
     if (h.startsWith('proctor/')) { const [, pid, tok] = h.split('/'); return await viewProctor(pid, tok || ''); }
     if (!ME) return viewLogin();
+    if (ME.role === 'evaluator') {
+      if (h === 'admin/students' || h === 'admin/reports') return await viewStudents(h === 'admin/reports');
+      if (h.startsWith('admin/student/')) return await viewSubs('', h.split('/')[2]);
+      return await viewSubs(h === 'admin/completed' ? 'done' : 'new');
+    }
     if (ME.role === 'admin' && h.startsWith('admin/exams/')) return await viewExamAdmin(h.slice(12));
     if (ME.role === 'admin') return await ({ 'admin/reqs': viewReqsAdmin, 'admin/subs': viewSubs, 'admin/exams': viewExamsAdmin, 'admin/att': viewAttAdmin }[h] || viewUsers)();
     return await viewDash();
