@@ -1935,21 +1935,25 @@ async function viewAttAdmin() {
   const defDate = lastThursday(A.today);
   app.innerHTML = `<h1>Attendance · academic day</h1>${lockBar()}
   <div class="box"><div>Thursdays 9:00–12:00 · paper sheet signed in the hall, absences recorded here. Allowed: <b>${pol.allowed}</b> unexcused absence${pol.allowed === 1 ? '' : 's'} from ${attDate(pol.from)} to ${attDate(pol.to)}; lateness is not counted. Each trainee has a private link to see their record and reply within ${pol.replyDays} days; no reply = unexcused. You decide whether each absence is excused. Trainees must attach an official document to an excuse (sick leave, medical report, official assignment letter); you can mark an absence excused without one.</div></div>
-  <div class="tiles"><div><b>${active.length}</b><span>trainees</span></div><div><b>${A.days.filter((d) => !d.cancelled).length}</b><span>days recorded</span></div><div><b>${nAwait}</b><span>awaiting your decision</span></div><div><b>${nOver}</b><span>over the limit</span></div></div>
+  <div class="tiles"><div><b>${active.length}</b><span>trainees</span></div><div><b>${A.days.filter((d) => !d.cancelled).length}</b><span>day records</span></div><div><b>${nAwait}</b><span>awaiting your decision</span></div><div><b>${nOver}</b><span>over the limit</span></div></div>
 
   <div class="card"><h3>Attendance register · <span lang="ar" dir="rtl">سجل الحضور والغياب</span></h3>
    <p class="muted">Review recorded days, attached sheets and excuse decisions. Days outside the current period are excluded from trainee totals.</p>
    <div class="tw"><table class="stack"><tr class="hd"><th>Day</th><th>Present</th><th>Recorded absent</th><th>Excuse status · <span lang="ar" dir="rtl">حالة العذر</span></th><th>Sheet</th><th></th></tr>
-   ${A.days.map((d) => `<tr data-day="${esc(d.id)}"><td class="ttl">${attDate(d.id)}${outsidePeriod(d.id) ? '<br><small class="muted">Outside current period</small>' : ''}</td>${d.cancelled ? '<td colspan="2"><span class="tag t-upcoming">No academic day</span></td>' : `<td data-label="Present">${d.present.length}</td><td data-label="Recorded absent">${d.absent.map((x) => esc(byId[x]?.name || '?')).join(', ') || '—'}</td>`}
-    <td data-label="Excuse status"><div class="row">${statusSummary(d)}</div></td><td data-label="Sheet">${d.sheet ? `<a href="/api/admin/att/day/${encodeURIComponent(d.id)}/sheet">📎 ${esc(d.sheetName)}</a>` : '—'}</td><td data-lock><div class="row"><button data-load>Edit</button><button data-del class="bad">Delete</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No days recorded yet</td></tr>'}
+   ${A.days.map((d) => `<tr data-day="${esc(d.id)}"><td class="ttl">${attDate(d.id)}${outsidePeriod(d.id) ? '<br><small class="muted">Outside current period</small>' : ''}</td>${d.archiveOnly ? '<td colspan="2"><span class="tag t-upcoming">Sheet only · no attendance counted</span></td>' : d.cancelled ? '<td colspan="2"><span class="tag t-upcoming">No academic day</span></td>' : `<td data-label="Present">${d.present.length}</td><td data-label="Recorded absent">${d.absent.map((x) => esc(byId[x]?.name || '?')).join(', ') || '—'}</td>`}
+    <td data-label="Excuse status"><div class="row">${statusSummary(d)}</div></td><td data-label="Sheet">${d.sheet ? `<a href="/api/admin/att/day/${encodeURIComponent(d.id)}/sheet">📎 ${esc(d.sheetName)}</a>` : '—'}</td><td data-lock><div class="row">${d.archiveOnly ? '' : '<button data-load>Edit</button>'}<button data-del class="bad">Delete</button></div></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No days recorded yet</td></tr>'}
    </table></div></div>
 
   <div class="card" data-lock id="rec"><h3>Record a day</h3>
    <div class="row"><label>Date<input type="date" id="rd" value="${defDate}" max="${A.today}"></label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="rc" style="width:auto"> No academic day (cancelled / holiday)</label></div>
-   <p class="muted">Tick only those who were <b>absent</b> on the paper sheet; everyone else is recorded present.</p>
+   <p class="muted">Tick the <b>absent</b> trainees. Other participants on the sheet are recorded present.</p>
    <div id="rl" class="att-grid">${active.map((r) => `<label><input type="checkbox" value="${r.id}" style="width:auto"> <span>${r.no ? r.no + '. ' : ''}${esc(r.name)} <small class="muted">${esc(r.level)}</small></span></label>`).join('') || '<p class="muted">Add the trainees first (below).</p>'}</div>
+   <details id="rex"><summary>Exclude trainees who were outside this session</summary>
+    <div id="rexlist" class="att-grid">${active.map((r) => `<label><input type="checkbox" value="${r.id}" style="width:auto"> <span>${r.no ? r.no + '. ' : ''}${esc(r.name)}</span></label>`).join('')}</div>
+   </details>
+   <label class="row"><input type="checkbox" id="rrw" style="width:auto"> Start the reply window today for a newly recorded past date</label>
    <div class="row"><label>Signed sheet (photo or PDF, optional)<input type="file" id="rs" accept=".pdf,.jpg,.jpeg,.png,.heic"></label></div>
-   <div id="e"></div><div class="row att-act"><button class="pri" id="rsave">Save day</button></div>
+   <div id="e"></div><div class="row att-act"><button class="pri" id="rsave">Save day</button><button id="rarchive">Archive sheet only</button></div>
    <div id="rnote"></div></div>
 
   <div class="card"><h3>Absences <small class="muted">awaiting your decision first</small></h3>
@@ -1980,15 +1984,27 @@ async function viewAttAdmin() {
   const loadDay = (date) => {
     const d = A.days.find((x) => x.id === date);
     $('#rd').value = date; $('#rc').checked = !!d?.cancelled;
+    $('#rrw').checked = false;
     $('#rl').querySelectorAll('input').forEach((i) => { i.checked = !!d?.absent.includes(i.value); });
+    const listed = d && !d.cancelled ? new Set([...d.present, ...d.absent]) : null;
+    $('#rexlist').querySelectorAll('input').forEach((i) => { i.checked = !!listed && !listed.has(i.value); });
+    $('#rex').open = !!$('#rexlist input:checked');
   };
   $('#rd').onchange = () => loadDay($('#rd').value);
   loadDay(defDate);
   $('#rsave').onclick = async () => {
-    const date = $('#rd').value, absent = [...$('#rl').querySelectorAll('input:checked')].map((i) => i.value);
+    const date = $('#rd').value, old = A.days.find((d) => d.id === date);
+    const excluded = new Set([...$('#rexlist').querySelectorAll('input:checked')].map((i) => i.value));
+    const activeIds = new Set(active.map((r) => r.id));
+    const participants = active.filter((r) => !excluded.has(r.id)).map((r) => r.id);
+    if (old) participants.push(...[...old.present, ...old.absent].filter((rid) => !activeIds.has(rid)));
+    const listed = new Set(participants);
+    const absent = [...$('#rl').querySelectorAll('input:checked')].map((i) => i.value).filter((rid) => listed.has(rid));
+    if (old) absent.push(...old.absent.filter((rid) => !activeIds.has(rid)));
+    const openReplyWindow = !old && $('#rrw').checked;
     const btn = $('#rsave'); btn.disabled = true;
     try {
-      await api('admin/att/day', { body: { date, absent, cancelled: $('#rc').checked } });
+      await api('admin/att/day', { body: { date, participants, absent, cancelled: $('#rc').checked, openReplyWindow } });
       const f = $('#rs').files[0];
       if (f) await api(`admin/att/day/${date}/sheet`, { method: 'POST', body: f, headers: { 'X-File-Name': encodeURIComponent(f.name) } });
       const abs = absent.map((x) => byId[x]);
@@ -1996,6 +2012,15 @@ async function viewAttAdmin() {
       // Tell each absent trainee: WhatsApp / email with their private link.
       $('#rnote').innerHTML = `<div class="box"><b>Saved.</b> Send each absent trainee their message:<ul>${abs.map((r) => `<li>${esc(r.name)} · <a class="btn" target="_blank" rel="noopener" href="${waUrl(r, attMsgAbsent(r, date, pol))}">WhatsApp</a>${r.email ? ` <a class="btn" href="${mailUrl(r, 'Academic day absence – ' + date, attMsgAbsent(r, date, pol))}">Email</a>` : ''}</li>`).join('')}</ul><button id="rdone">Done</button></div>`;
       $('#rdone').onclick = route;
+    } catch (e) { errBox(e); } finally { btn.disabled = false; }
+  };
+  $('#rarchive').onclick = async () => {
+    const date = $('#rd').value, f = $('#rs').files[0];
+    if (!date || !f) return errBox(new Error('Choose the date and attach the sheet first.'));
+    const btn = $('#rarchive'); btn.disabled = true;
+    try {
+      await api('admin/att/archive', { method: 'POST', body: f, headers: { 'X-Date': date, 'X-File-Name': encodeURIComponent(f.name) } });
+      route();
     } catch (e) { errBox(e); } finally { btn.disabled = false; }
   };
   // Decisions
@@ -2010,7 +2035,8 @@ async function viewAttAdmin() {
   });
   // Days
   app.querySelectorAll('tr[data-day]').forEach((tr) => {
-    $('[data-load]', tr).onclick = () => { loadDay(tr.dataset.day); $('#rec').scrollIntoView({ behavior: 'smooth' }); };
+    const edit = $('[data-load]', tr);
+    if (edit) edit.onclick = () => { loadDay(tr.dataset.day); $('#rec').scrollIntoView({ behavior: 'smooth' }); };
     $('[data-del]', tr).onclick = async () => { if (!confirm('Delete this day and its record?')) return; try { await api('admin/att/day/' + tr.dataset.day, { method: 'DELETE' }); route(); } catch (e) { alert(e.message); } };
   });
   // Import
