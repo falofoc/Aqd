@@ -31,7 +31,7 @@ const fromLocalInput = (v) => v ? new Date(v + ':00+03:00').toISOString() : null
 const errBox = (e) => { $('#e').innerHTML = `<div class="err">${esc(e.message || e)}</div>`; };
 
 const portalHome = u => u.role === 'admin' ? '#admin/users' : u.role === 'evaluator' ? '#admin/pending' : '#dash';
-const reviewPages = [['admin/students', 'Students'], ['admin/pending', 'Pending evaluations'],
+const reviewPages = [['admin/thursday', 'Thursday attendance'], ['admin/students', 'Students'], ['admin/pending', 'Pending evaluations'],
   ['admin/completed', 'Completed evaluations'], ['admin/reports', 'Reports']];
 
 function nav() {
@@ -348,6 +348,34 @@ function editReq(r) {
   };
   applyLock($('#dlgBody'));
   $('#dlg').showModal();
+}
+
+async function viewThursday() {
+  const { roster, from, to } = await api('admin/thursday');
+  app.innerHTML = `<h1>Thursday attendance</h1>
+    <form class="card list" id="roll">
+      <label>Thursday date<input type="date" name="day" min="${from}" max="${to}" required></label>
+      <label>Register photo (JPEG or PNG, up to 10 MB)<input type="file" name="sheet" accept="image/jpeg,image/png" required></label>
+      <h3>Select absent trainees only</h3><p>Everyone else will be marked present. Absentees must respond through their private attendance links.</p>
+      ${roster.map(r => `<label><input type="checkbox" style="width:auto" name="absent" value="${esc(r.id)}"> ${esc(r.no)} · ${esc(r.name)} · ${esc(r.level)}</label>`).join('') || 'No active trainees. Ask the director to update the roster.'}
+      <div id="e"></div><button class="pri" ${roster.length ? '' : 'disabled'}>Save attendance</button>
+    </form>`;
+  $('#roll').onsubmit = async ev => {
+    ev.preventDefault();
+    const form = ev.currentTarget, fields = new FormData(form);
+    const file = fields.get('sheet'), date = fields.get('day'), absent = fields.getAll('absent');
+    if (new Date(date + 'T00:00:00Z').getUTCDay() !== 4) return alert('Choose a Thursday');
+    if (file.size > 10 * 1048576) return alert('Maximum file size is 10 MB');
+    const names = roster.filter(r => absent.includes(r.id)).map(r => r.name);
+    if (!confirm(`Save ${date}? Absent: ${names.join(', ') || 'None'}. Only the director can correct this record.`)) return;
+    $('button', form).disabled = true;
+    try {
+      await api('admin/thursday', { method: 'POST', body: file, headers: { 'X-Date': date, 'X-Absent': absent.join(',') } });
+      form.reset();
+      $('#e').textContent = `Saved ${date}. Absent: ${names.length}. Present: ${roster.length - names.length}.`;
+    } catch (e) { errBox(e); }
+    finally { $('button', form).disabled = false; }
+  };
 }
 
 async function viewStudents(reports) {
@@ -1917,8 +1945,8 @@ async function viewAtt(tok) {
   const open = D.rows.filter((x) => x.status === 'reply' || x.status === 'awaiting');
   const form = (x) => `<form class="card att-reply" data-date="${x.date}"><h3>${attDate(x.date)} · ${attTag(x)}</h3>
     ${x.missingDoc ? '<div class="err">Your excuse has no official document, so it is not accepted yet. Attach one before the deadline.</div>' : ''}${x.response ? `<p class="muted">Your reply: <b>${esc(ATT_KIND[x.response.kind])}</b>${x.response.text ? ' — ' + esc(x.response.text) : ''}${x.response.fileName ? ` · <a href="/api/att/${tok}/file/${x.date}">📎 ${esc(x.response.fileName)}</a>` : ''}. You can change it until the program director decides.</p>` : `<p class="muted">Please reply by ${attDate(new Date(x.deadline).toISOString().slice(0, 10))}. Without a reply the absence counts as unexcused.</p>`}
-    <div class="att-kinds">${[['excuse', 'I have an excuse'], ['present', 'I was present'], ['none', 'No excuse']].map(([k, t]) => `<label><input type="radio" name="kind" value="${k}" style="width:auto" ${x.response?.kind === k ? 'checked' : ''} required> ${t}</label>`).join('')}</div>
-    <label>Explanation<textarea name="text" rows="3" maxlength="1500" placeholder="The reason, or how you attended (e.g. signed the sheet late)">${esc(x.response?.text || '')}</textarea></label>
+    <div class="att-kinds">${[['excuse', 'I have an excuse'], ['present', 'I was present'], ['none', 'No excuse']].filter(([k]) => !x.requireExcuse || k !== 'none').map(([k, t]) => `<label><input type="radio" name="kind" value="${k}" style="width:auto" ${x.response?.kind === k ? 'checked' : ''} required> ${t}</label>`).join('')}</div>
+    <label>Explanation<textarea ${x.requireExcuse ? 'required' : ''} name="text" rows="3" maxlength="1500" placeholder="The reason, or how you attended (e.g. signed the sheet late)">${esc(x.response?.text || '')}</textarea></label>
     <label>Official document — required for an excuse (PDF or photo, up to 10 MB)${x.response?.fileName ? ' · already attached: ' + esc(x.response.fileName) : ''}<input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.heic"></label>
     <p class="muted">${ATT_DOCS}</p>
     <div class="e"></div><div class="row att-act"><button class="pri">Send reply</button></div></form>`;
@@ -1973,6 +2001,7 @@ async function route() {
     if (h.startsWith('proctor/')) { const [, pid, tok] = h.split('/'); return await viewProctor(pid, tok || ''); }
     if (!ME) return viewLogin();
     if (ME.role === 'evaluator') {
+      if (h === 'admin/thursday') return await viewThursday();
       if (h === 'admin/students' || h === 'admin/reports') return await viewStudents(h === 'admin/reports');
       if (h.startsWith('admin/student/')) return await viewSubs('', h.split('/')[2]);
       return await viewSubs(h === 'admin/completed' ? 'done' : 'new');

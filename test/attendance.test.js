@@ -97,5 +97,25 @@ test('attendance: roster, absences, private link replies, director decisions, li
     assert.equal((await call('att/' + nt)).status, 200);
     await call('admin/att/roster', { cookie: admin, body: { id: t4.id, active: false } });
     assert.equal((await call('att/' + nt)).status, 404);
+    const issue = await call('admin/evaluator-password', { cookie: admin, body: {} });
+    const login = await call('login', { body: { email: 'noha.saleh2022@gmail.com', password: issue.data.temporary, newPassword: 'evaluation-test' } });
+    const cookie = login.raw.headers.get('set-cookie').split(';')[0];
+    const endpoint = 'admin/thursday';
+    const roster = (await call(endpoint, { cookie })).data.roster;
+    assert.ok(roster.length && roster.every(r => !r.token && !r.phone));
+    assert.equal((await call('admin/att', { cookie })).status, 403);
+    const date = Array.from({ length: 7 }, (_, i) => day(35 + i)).find(d => new Date(d).getUTCDay() === 4);
+    const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+    const upload = (d, body) => call(endpoint, { cookie, body, headers: { 'X-Date': d, 'X-Absent': t1.id } });
+    assert.equal((await upload(date, Buffer.from('invalid'))).status, 415);
+    assert.equal((await upload(new Date(+new Date(date) + 864e5).toISOString().slice(0,10), photo)).status, 400);
+    assert.equal((await upload(date, photo)).status, 201);
+    assert.equal((await upload(date, photo)).status, 409);
+    const reply = kind => call('att/' + t1.token + '/reply', { body: { date, kind, text: 'Explanation' } });
+    assert.equal((await reply('none')).status, 400);
+    assert.equal((await reply('excuse')).status, 200);
+    const row = (await call('att/' + t1.token)).data.rows.find(x => x.date === date);
+    assert.ok(row.requireExcuse && row.missingDoc);
+    assert.equal((await call('admin/att/day/' + date + '/sheet', { cookie: admin })).status, 200);
   } finally { srv.close(); }
 });
