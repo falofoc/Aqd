@@ -32,7 +32,10 @@ const errBox = (e) => { $('#e').innerHTML = `<div class="err">${esc(e.message ||
 
 const portalHome = u => u.role === 'admin' ? '#admin/users' : u.role === 'evaluator' ? '#admin/pending' : '#dash';
 const reviewPages = [['admin/thursday', 'Thursday attendance'], ['admin/students', 'Students'], ['admin/pending', 'Pending evaluations'],
-  ['admin/completed', 'Completed evaluations'], ['admin/reports', 'Reports']];
+  ['admin/completed', 'Completed evaluations'], ['admin/reports', 'Reports'], ['admin/password', 'Change password']];
+
+const hideExams = () => ME?.role === 'evaluator';
+const visibleLink = ([route]) => !hideExams() || !['exam', 'assessment', '#assessment'].includes(route);
 
 function nav() {
   const h = (location.hash || '#').slice(1);
@@ -40,10 +43,10 @@ function nav() {
   const site = [['', 'Home'], ['about', 'About'], ['specialty', 'The Specialty'], ['program', 'Training Program'], ['competencies', 'Competencies'], ['research', 'Research'], ['assessment', 'Assessment & Exams'], ['resources', 'Resources']];
   const portal = [['portal', 'Overview'], ['catalog', 'Requirements'], ['guide', 'Guide'], ['exam', 'Exams'],
     ...(!ME ? [] : ME.role === 'admin' ? [['admin/users', 'Trainees'], ['admin/reqs', 'Manage requirements'], ['admin/subs', 'Submissions'], ['admin/exams', 'Exam results'], ['admin/att', 'Attendance']] : ME.role === 'evaluator' ? reviewPages : [['dash', 'My requirements']])];
-  $('#nav').innerHTML = site.map(([k, t]) => `<a href="#${k}" class="${k === h ? 'on' : ''}">${t}</a>`).join('') +
+  $('#nav').innerHTML = site.filter(visibleLink).map(([k, t]) => `<a href="#${k}" class="${k === h ? 'on' : ''}">${t}</a>`).join('') +
     `<a href="#portal" class="portal-link ${inPortal ? 'on' : ''}">Trainee Portal</a>`;
   $('#subnav').hidden = !inPortal;
-  $('#subnav').innerHTML = '<span class="kicker">Trainee Portal</span>' + portal.map(([k, t]) => `<a href="#${k}" class="${k === h ? 'on' : ''}">${t}</a>`).join('');
+  $('#subnav').innerHTML = '<span class="kicker">Trainee Portal</span>' + portal.filter(visibleLink).map(([k, t]) => `<a href="#${k}" class="${k === h ? 'on' : ''}">${t}</a>`).join('');
   $('#acct').innerHTML = ME
     ? `<button id="out" title="${esc(ME.name)}">Sign out</button>`
     : '<a href="#login">Sign in</a><a class="pri" href="#register">Register</a>';
@@ -72,6 +75,32 @@ function viewLogin() {
       location.hash = portalHome(u);
     }
     catch (e) { errBox(e); }
+  };
+}
+
+function viewPassword() {
+  app.innerHTML = `<div class="card" style="max-width:440px;margin:auto;width:100%">
+    <h1>Change password</h1><p>${esc(ME.email)}</p>
+    <form id="changePassword" class="list">
+      <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+      <label>New password (at least 12 characters)<input name="newPassword" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label>Confirm new password<input name="repeat" type="password" autocomplete="new-password" minlength="12" required></label>
+      <p class="muted">Changing your password signs you out on other devices.</p>
+      <div id="e" role="status"></div><button class="pri">Save password</button>
+    </form></div>`;
+  $('#changePassword').onsubmit = async ev => {
+    ev.preventDefault();
+    const form = ev.currentTarget;
+    const { currentPassword, newPassword, repeat } = Object.fromEntries(new FormData(form));
+    const message = $('#e', form), button = $('button', form);
+    if (newPassword !== repeat) { message.textContent = 'New passwords do not match.'; return; }
+    button.disabled = true;
+    try {
+      await api('change-password', { body: { currentPassword, newPassword } });
+      form.reset();
+      message.textContent = 'Password changed. Other sessions have been signed out.';
+    } catch (e) { message.textContent = e.message; }
+    finally { button.disabled = false; }
   };
 }
 
@@ -123,7 +152,7 @@ async function viewDash() {
   const lv = LEVELS[ME.level] || {};
   const done = reqs.filter((r) => doneCount(r) === (r.slots || 1)).length;
   const openNow = reqs.filter((r) => ['open', 'late'].includes(r.state) && doneCount(r) < (r.slots || 1));
-  app.innerHTML = `<div class="box"><h1>${esc(lv.title || ME.level)}</h1>${ME.vip ? '<span class="tag t-done" style="justify-self:start">VIP · you can upload at any time</span>' : ''}<p>${esc(lv.desc || '')}</p>
+  app.innerHTML = `<div class="box"><h1>${esc(lv.title || ME.level)}</h1>${ME.accessBadge ? `<span class="tag t-done" style="justify-self:start">${esc(ME.accessBadge)}</span>` : ''}<p>${esc(lv.desc || '')}</p>
    <p>Submitted: <b>${done}</b> of <b>${reqs.length}</b> · Open now and not submitted: <b>${openNow.length}</b></p></div>
    ${openNow.length ? `<div class="warn"><b>Due now:</b> ${openNow.map((r) => `${esc(r.title)} (${left(r.state === 'open' ? r.closeAt : lateEnd(r))})`).join(' · ')}</div>` : ''}
    <div class="filters"><select id="fs"><option value="">All statuses</option>${Object.entries(STATE).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}<option value="sub">Submitted</option></select></div>
@@ -187,7 +216,7 @@ function reqDetails(r) {
 function slotCard(r, i) {
   const s = slotSub(r, i);
   const resubmit = s?.rejected && Date.now() - new Date(s.rejectedAt) < RESUBMIT_DAYS * 864e5;
-  const canUpload = (['open', 'late'].includes(r.state) || resubmit || ME.vip) && !s?.grade;
+  const canUpload = (['open', 'late'].includes(r.state) || resubmit || ME.accessBadge) && !s?.grade;
   return `<div class="card" data-slot="${i}"><h3>${esc(slotLabel(r, i))}</h3>
     ${s?.rejected ? `<div class="err"><b>Rejected:</b> ${esc(s.rejectReason)}<br>Please submit a new file${resubmit ? ` (accepted until ${fmt(new Date(new Date(s.rejectedAt).getTime() + RESUBMIT_DAYS * 864e5))})` : ''}.</div>` : ''}
     ${s && !s.rejected ? `<p>Last upload: <a href="/api/submissions/${s.id}/file">${esc(s.fileName)}</a> · ${fmt(s.submittedAt)} ${s.late ? '<span class="tag t-late">Late</span>' : ''}</p>` : s ? '' : '<p class="muted">Not submitted yet.</p>'}
@@ -254,16 +283,17 @@ function applyLock(root = app) {
 
 async function viewUsers() {
   const [users, { closedLevels }] = await Promise.all([api('admin/users'), api('registration')]);
+  const option = ME.accessOption;
   const evaluator = users.find(u => u.evaluatorEligible);
   const st = { pending: ['Awaiting activation', 't-late'], active: ['Active', 't-open'], disabled: ['Disabled', 't-closed'] };
   app.innerHTML = `<h1>Trainees</h1>${lockBar()}
   ${!evaluator || evaluator.role === 'evaluator' ? `<div class="card" data-lock><button id="issue">${evaluator ? 'Reset evaluator password' : 'Create Noha’s evaluator account'}</button></div>` : ''}<div class="box">New registrations are listed first. Check the SCFHS number, then activate the account and set the level.</div>
   <div class="card" data-lock><h3>Registration open for</h3><div class="row" id="reg">${['R1', 'R2', 'R3', 'R4'].map((l) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" value="${l}" style="width:auto" ${closedLevels.includes(l) ? '' : 'checked'}> ${l}</label>`).join('')}</div><p class="muted">Unticked levels cannot register. Existing accounts are not affected.</p></div>
-  <div class="tw card" data-lock><table class="stack"><tr class="hd"><th>Name</th><th>Email / mobile</th><th>SCFHS no.</th><th>Level</th><th>Status</th><th>VIP</th><th></th></tr>
+  <div class="tw card" data-lock><table class="stack"><tr class="hd"><th>Name</th><th>Email / mobile</th><th>SCFHS no.</th><th>Level</th><th>Status</th><th>${esc(option.label)}</th><th></th></tr>
   ${users.sort((a, b) => (a.status === 'pending' ? -1 : 0) - (b.status === 'pending' ? -1 : 0)).map((u) => `<tr data-id="${u.id}"><td class="ttl">${esc(u.name)}</td><td data-label="Email / mobile">${esc(u.email)}<br>${esc(u.phone)}</td><td data-label="SCFHS no.">${esc(u.scfhs)}</td>
    <td data-label="Level"><select data-lv>${LEVEL_OPTS(u.level)}</select></td>
    <td data-label="Status"><span class="tag ${st[u.status][1]}">${st[u.status][0]}</span></td>
-   <td data-label="VIP"><label style="display:flex;gap:6px;align-items:center;font-weight:600" title="Can upload at any time"><input type="checkbox" data-vip style="width:auto" ${u.vip ? 'checked' : ''}> VIP</label></td>
+   <td data-label="${esc(option.label)}"><label style="display:flex;gap:6px;align-items:center;font-weight:600" title="${esc(option.description)}"><input type="checkbox" data-access style="width:auto" ${u[option.key] ? 'checked' : ''}> ${esc(option.label)}</label></td>
    <td class="row">${u.evaluatorEligible && (u.status === 'active' || u.role === 'evaluator') ?
      `<button data-evaluator>${u.role === 'evaluator' ? 'Revoke evaluator' : 'Grant evaluator'}</button>` : ''}${u.status !== 'active' ? '<button class="pri" data-s="active">Activate</button>' : '<button class="bad" data-s="disabled">Disable</button>'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No trainees yet</td></tr>'}
   </table></div>`;
@@ -287,7 +317,7 @@ async function viewUsers() {
     };
     tr.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => save({ status: b.dataset.s, level: $('[data-lv]', tr).value }));
     $('[data-lv]', tr).onchange = (e) => save({ level: e.target.value });
-    $('[data-vip]', tr).onchange = (e) => save({ vip: e.target.checked });
+    $('[data-access]', tr).onchange = (e) => save({ [option.key]: e.target.checked });
   });
   applyLock();
 }
@@ -387,10 +417,14 @@ async function viewStudents(reports) {
     const avg = graded.length ? (graded.reduce((sum,s) => sum + s.grade.total, 0) / graded.length).toFixed(1) : '—';
     return `<div class="card"><h3>${esc(u.name)} · ${esc(u.level)}</h3>
       <p>${esc(u.email)} · ${esc(u.status)} · SCFHS ${esc(u.scfhs)}</p>
+      ${!reports && u.status === 'active' ? `<button data-reset="${u.id}">Reset password</button>` : ''}
       ${!reports && u.status === 'pending' ? `<button data-activate="${u.id}">Activate membership</button>` : ''}
       ${reports ? `<p>Average score: ${avg} · Graded: ${graded.length} · Pending: ${files.filter(s => !s.grade && !s.rejected).length} · Rejected: ${files.filter(s => s.rejected).length}</p>` : ''}
       <a href="#admin/student/${u.id}">Files and evaluations (${files.length}) →</a></div>`;
   }).join('') || '<p>No students yet</p>');
+  app.querySelectorAll('[data-reset]').forEach(button => button.onclick = () => {
+    resetStudentPassword(students.find(u => u.id === button.dataset.reset));
+  });
   app.querySelectorAll('[data-activate]').forEach(button => button.onclick = async () => {
     const student = students.find(u => u.id === button.dataset.activate);
     if (!confirm(`Activate ${student.name} (${student.email})?`)) return;
@@ -398,6 +432,40 @@ async function viewStudents(reports) {
     try { await api('admin/activate/' + student.id, { body: {} }); await route(); }
     catch (e) { alert(e.message); button.disabled = false; }
   });
+}
+
+function resetStudentPassword(student) {
+  const dialog = $('#dlg'), body = $('#dlgBody');
+  body.innerHTML = `<h2>Reset trainee password</h2>
+    <p><b>${esc(student.name)}</b> · ${esc(student.email)}</p>
+    <p>Verify the trainee’s identity first. This replaces their password and signs them out on all devices.</p>
+    <form class="list">
+      <label>Your current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+      <div role="alert" class="err"></div>
+      <div class="row"><button type="submit" class="pri">Issue temporary password</button>
+      <button type="button">Cancel</button></div>
+    </form>`;
+  $('button[type=button]', body).onclick = () => dialog.close();
+  dialog.onclose = () => { body.replaceChildren(); dialog.onclose = null; };
+  $('form', body).onsubmit = async ev => {
+    ev.preventDefault();
+    const form = ev.currentTarget;
+    const currentPassword = form.elements.currentPassword.value;
+    form.reset();
+    $('button[type=submit]', form).disabled = true;
+    try {
+      const { temporary } = await api('admin/student-password/' + student.id, { body: { currentPassword } });
+      if (!form.isConnected) return;
+      body.innerHTML = `<h2>Temporary password</h2><p>Share privately with ${esc(student.name)} (${esc(student.email)}). Shown once. Expires in 24 hours. The trainee must change it at sign-in.</p>
+        <input readonly aria-label="Temporary password" value="${esc(temporary)}"><button>Close</button>`;
+      $('input', body).select();
+      $('button', body).onclick = () => dialog.close();
+    } catch (e) {
+      $('.err', form).textContent = e.message;
+      $('button[type=submit]', form).disabled = false;
+    }
+  };
+  dialog.showModal();
 }
 
 const readOnlyGrade = s => ME.role === 'evaluator' && (s.userId === ME.id || (s.grade && s.grade.byId !== ME.id));
@@ -538,7 +606,7 @@ function footer() {
   const c = S.contact || {};
   $('#foot').innerHTML = `<div class="sec">
     <div class="fb"><img src="brand/shield-white.png" alt="" width="54" height="63"><div><h4>${esc(S.board)}</h4>${esc(S.hospital)}</div></div>
-    <div><h4>The Board</h4><ul><li><a href="#about">About</a></li><li><a href="#specialty">The Specialty</a></li><li><a href="#program">Training Program</a></li><li><a href="#assessment">Assessment &amp; Exams</a></li></ul></div>
+    <div><h4>The Board</h4><ul><li><a href="#about">About</a></li><li><a href="#specialty">The Specialty</a></li><li><a href="#program">Training Program</a></li>${hideExams() ? '' : '<li><a href="#assessment">Assessment &amp; Exams</a></li>'}</ul></div>
     <div><h4>Trainees</h4><ul><li><a href="#portal">Trainee Portal</a></li><li><a href="#catalog">Promotion requirements</a></li><li><a href="#resources">Resources</a></li>
       ${c.email ? `<li><a href="mailto:${esc(c.email)}">${esc(c.email)}</a></li>` : ''}${c.phone ? `<li>${esc(c.phone)}</li>` : ''}</ul></div>
     <div class="copy">© ${new Date().getFullYear()} ${esc(S.board)} · ${esc(S.hospital)}</div></div>`;
@@ -569,7 +637,7 @@ function viewHome() {
          ['#assessment', 'Assessment & Exams', 'Part 1, Part 2, continuous assessment and promotion.'],
          ['#resources', 'Resources', 'Courses, checklists, guidelines and forms.'],
          ['#portal', 'Trainee Portal', 'Promotion requirements: details, deadlines, submission and feedback.']]
-        .map(([h, t, d]) => `<a class="tile" href="${h}" style="text-decoration:none;color:inherit"><h3>${t} →</h3><p class="muted">${d}</p></a>`).join('')}
+        .filter(visibleLink).map(([h, t, d]) => `<a class="tile" href="${h}" style="text-decoration:none;color:inherit"><h3>${t} →</h3><p class="muted">${d}</p></a>`).join('')}
     </div></div>`;
 }
 
@@ -1993,6 +2061,10 @@ async function route() {
   if (storyKeys) { document.removeEventListener('keydown', storyKeys); storyKeys = null; }
   window.scrollTo(0, 0);
   try {
+    if (hideExams() && /^(exam|review|proctor|assessment|admin\/exams)(\/|$)/.test(h)) {
+      location.replace(portalHome(ME));
+      return;
+    }
     if (site[h]) return await site[h]();
     if (pub[h]) return await pub[h]();
     if (h.startsWith('exam/')) return await viewExam(h.slice(5));
@@ -2001,6 +2073,7 @@ async function route() {
     if (h.startsWith('proctor/')) { const [, pid, tok] = h.split('/'); return await viewProctor(pid, tok || ''); }
     if (!ME) return viewLogin();
     if (ME.role === 'evaluator') {
+      if (h === 'admin/password') return viewPassword();
       if (h === 'admin/thursday') return await viewThursday();
       if (h === 'admin/students' || h === 'admin/reports') return await viewStudents(h === 'admin/reports');
       if (h.startsWith('admin/student/')) return await viewSubs('', h.split('/')[2]);
