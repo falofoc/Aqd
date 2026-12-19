@@ -119,3 +119,48 @@ test('attendance: roster, absences, private link replies, director decisions, li
     assert.equal((await call('admin/att/day/' + date + '/sheet', { cookie: admin })).status, 200);
   } finally { srv.close(); }
 });
+
+test('attendance: save the day and sheet together, preserving the previous record on rejection', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'att-day-sheet-'));
+  const email = 'admin@example.test', password = 'test-admin-password';
+  const srv = createApp({ dataDir: dir, adminEmail: email, adminPassword: password });
+  await new Promise((resolve) => srv.listen(0, resolve));
+  const base = `http://localhost:${srv.address().port}/api/`;
+  const headers = { 'X-Requested-With': 'portal', 'Content-Type': 'application/json' };
+  try {
+    const login = await fetch(base + 'login', { method: 'POST', headers, body: JSON.stringify({ email, password }) });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    headers.cookie = cookie;
+    const trainees = await (await fetch(base + 'admin/att/roster', {
+      method: 'POST', headers, body: JSON.stringify({ name: 'Test Trainee', no: 1 }),
+    })).json();
+    const [trainee] = trainees;
+    const save = (date, absent, name, content) => {
+      const form = new FormData();
+      form.set('attendance', JSON.stringify({ date, absent, participants: [trainee.id] }));
+      form.set('sheet', new Blob([content]), name);
+      return fetch(base + 'admin/att/day', { method: 'POST', headers: { cookie, 'X-Requested-With': 'portal' }, body: form });
+    };
+    const days = async () => (await (await fetch(base + 'admin/att', { headers })).json()).days;
+    const date = '2026-01-02', unusedDate = '2026-01-01';
+    assert.equal((await save(unusedDate, [], 'invalid.txt', 'invalid')).status, 415);
+    assert.deepEqual(await days(), []);
+    assert.equal((await save(date, [], 'original.pdf', '%PDF-original')).status, 200);
+    assert.equal((await save(date, [trainee.id], 'replacement.txt', 'invalid')).status, 415);
+    const [original] = await days();
+    assert.equal(original.sheetName, 'original.pdf');
+    assert.deepEqual(original.absent, []);
+    assert.deepEqual(original.present, [trainee.id]);
+    const sheet = await fetch(base + `admin/att/day/${date}/sheet`, { headers });
+    assert.equal(await sheet.text(), '%PDF-original');
+    assert.equal((await save(date, [trainee.id], 'replacement.pdf', '%PDF-replacement')).status, 200);
+    const [updated] = await days();
+    assert.equal(updated.sheetName, 'replacement.pdf');
+    assert.deepEqual(updated.absent, [trainee.id]);
+    assert.equal((await fetch(base + `admin/att/day/${date}/sheet`, { headers }).then((r) => r.text())), '%PDF-replacement');
+    assert.equal(fs.readdirSync(path.join(dir, 'uploads')).length, 1);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

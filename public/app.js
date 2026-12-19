@@ -9,7 +9,10 @@ let ME = null, LEVELS = {};
 async function api(path, opts = {}) {
   const headers = { 'X-Requested-With': 'portal', ...(opts.headers || {}) };
   let body = opts.body;
-  if (body && !(body instanceof Blob)) { body = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
+  if (body && !(body instanceof Blob) && !(body instanceof FormData)) {
+    body = JSON.stringify(body);
+    headers['Content-Type'] = 'application/json';
+  }
   const r = await fetch('/api/' + path, { method: opts.method || (body ? 'POST' : 'GET'), headers, body, signal: opts.signal, keepalive: !!opts.keepalive });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.message || 'Error'), { status: r.status });
@@ -1981,10 +1984,17 @@ async function viewAttAdmin() {
    <label>Days to reply<input type="number" id="pr" min="1" max="60" value="${pol.replyDays}"></label></div><div id="pe"></div><div class="row att-act"><button id="psave">Save policy</button></div></div>`;
 
   // Record a day
+  let savingDay = false;
+  const setSavingDay = (saving) => {
+    savingDay = saving;
+    for (const selector of ['#rd', '#rs', '#rsave', '#rarchive']) $(selector).disabled = saving || isLocked();
+  };
   const loadDay = (date) => {
+    if (savingDay) return;
     const d = A.days.find((x) => x.id === date);
     $('#rd').value = date; $('#rc').checked = !!d?.cancelled;
     $('#rrw').checked = false;
+    $('#rs').value = '';
     $('#rl').querySelectorAll('input').forEach((i) => { i.checked = !!d?.absent.includes(i.value); });
     const listed = d && !d.cancelled ? new Set([...d.present, ...d.absent]) : null;
     $('#rexlist').querySelectorAll('input').forEach((i) => { i.checked = !!listed && !listed.has(i.value); });
@@ -1993,6 +2003,7 @@ async function viewAttAdmin() {
   $('#rd').onchange = () => loadDay($('#rd').value);
   loadDay(defDate);
   $('#rsave').onclick = async () => {
+    if (savingDay) return;
     const date = $('#rd').value, old = A.days.find((d) => d.id === date);
     const excluded = new Set([...$('#rexlist').querySelectorAll('input:checked')].map((i) => i.value));
     const activeIds = new Set(active.map((r) => r.id));
@@ -2001,27 +2012,34 @@ async function viewAttAdmin() {
     const listed = new Set(participants);
     const absent = [...$('#rl').querySelectorAll('input:checked')].map((i) => i.value).filter((rid) => listed.has(rid));
     if (old) absent.push(...old.absent.filter((rid) => !activeIds.has(rid)));
-    const openReplyWindow = !old && $('#rrw').checked;
-    const btn = $('#rsave'); btn.disabled = true;
+    const cancelled = $('#rc').checked, openReplyWindow = !old && $('#rrw').checked;
+    const attendance = { date, participants, absent, cancelled, openReplyWindow };
+    const sheet = $('#rs').files[0];
+    let body = attendance;
+    if (sheet) {
+      body = new FormData();
+      body.append('attendance', JSON.stringify(attendance));
+      body.append('sheet', sheet);
+    }
+    setSavingDay(true);
     try {
-      await api('admin/att/day', { body: { date, participants, absent, cancelled: $('#rc').checked, openReplyWindow } });
-      const f = $('#rs').files[0];
-      if (f) await api(`admin/att/day/${date}/sheet`, { method: 'POST', body: f, headers: { 'X-File-Name': encodeURIComponent(f.name) } });
+      await api('admin/att/day', { body });
       const abs = absent.map((x) => byId[x]);
-      if ($('#rc').checked || !abs.length) return route();
+      if (cancelled || !abs.length) return route();
       // Tell each absent trainee: WhatsApp / email with their private link.
       $('#rnote').innerHTML = `<div class="box"><b>Saved.</b> Send each absent trainee their message:<ul>${abs.map((r) => `<li>${esc(r.name)} · <a class="btn" target="_blank" rel="noopener" href="${waUrl(r, attMsgAbsent(r, date, pol))}">WhatsApp</a>${r.email ? ` <a class="btn" href="${mailUrl(r, 'Academic day absence – ' + date, attMsgAbsent(r, date, pol))}">Email</a>` : ''}</li>`).join('')}</ul><button id="rdone">Done</button></div>`;
       $('#rdone').onclick = route;
-    } catch (e) { errBox(e); } finally { btn.disabled = false; }
+    } catch (e) { errBox(e); } finally { if ($('#rec')) setSavingDay(false); }
   };
   $('#rarchive').onclick = async () => {
+    if (savingDay) return;
     const date = $('#rd').value, f = $('#rs').files[0];
     if (!date || !f) return errBox(new Error('Choose the date and attach the sheet first.'));
-    const btn = $('#rarchive'); btn.disabled = true;
+    setSavingDay(true);
     try {
       await api('admin/att/archive', { method: 'POST', body: f, headers: { 'X-Date': date, 'X-File-Name': encodeURIComponent(f.name) } });
       route();
-    } catch (e) { errBox(e); } finally { btn.disabled = false; }
+    } catch (e) { errBox(e); } finally { if ($('#rec')) setSavingDay(false); }
   };
   // Decisions
   app.querySelectorAll('tr[data-rid]').forEach((tr) => tr.querySelectorAll('[data-d]').forEach((b) => b.onclick = async () => {
