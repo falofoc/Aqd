@@ -54,7 +54,7 @@ test('register → activate → submit → grade', async () => {
     const setRole = (evaluator) => call(account, { cookie: admin, body: { evaluator } });
     assert.equal((await setRole(true)).status, 409);
     assert.equal((await call('admin/users/' + users[0].id, { cookie: admin, body: { evaluator: true } })).status, 403);
-    await call(account, { cookie: admin, body: { status: 'active' } });
+    await call(account, { cookie: admin, body: { status: 'active', vip: true } });
     const login = () => call('login', { body: credentials });
     const old = (await login()).cookie;
     assert.equal((await call('admin/submissions', { cookie: old })).status, 403);
@@ -78,19 +78,67 @@ test('register → activate → submit → grade', async () => {
     assert.equal((await review(grade, { ratings: ['excellent'] })).status, 403);
     assert.equal((await review('reject/' + sub.id, { reason: 'Retry' })).status, 403);
     assert.equal((await review('submissions')).data[0].grade.total, 73);
+    // A former trainee's flags and the director's access controls must remain private.
+    assert.equal((await call('me', { cookie: admin })).data.user.accessOption.label, 'VIP');
+    assert.doesNotMatch(JSON.stringify((await call('me', { cookie })).data), /vip|accessOption|accessBadge/i);
+    assert.doesNotMatch(JSON.stringify((await login()).data), /vip|accessOption|accessBadge/i);
+    const lateReq = (await call('admin/requirements', { cookie: admin, body: {
+      title: 'Past deadline', level: 'R1', rubric: [{ name: 'A', max: 90 }], fileTypes: ['pdf'],
+      openAt: new Date(now - 3 * 864e5), closeAt: new Date(now - 864e5), lateDays: 7, published: true,
+    } })).data;
+    const late = (await call(`requirements/${lateReq.id}/submit`, {
+      cookie: tr, body: Buffer.from('%PDF'), headers: { 'X-File-Name': 'late.pdf' },
+    })).data;
+    assert.equal(late.late, true);
+    assert.deepEqual((await review('students')).data, []);
+    assert.deepEqual((await review('submissions')).data, []);
+    assert.deepEqual((await review('submissions/' + rq.id)).data, []);
+    for (const file of [sub, late]) {
+      const url = 'submissions/' + file.id + '/file';
+      assert.equal((await call(url, { cookie })).status, 404);
+      assert.equal((await call(url, { cookie: admin })).status, 200);
+      assert.equal((await call(url, { cookie: tr })).status, 200);
+      assert.equal((await review('grade/' + file.id, { ratings: ['excellent'] })).status, 404);
+      assert.equal((await review('reject/' + file.id, { reason: 'Retry' })).status, 404);
+    }
+    assert.equal((await call('admin/submissions', { cookie: admin })).data.length, 2);
+    assert.equal((await call('admin/grade/' + late.id, { cookie: admin, body: { ratings: ['excellent'] } })).data.grade.total, 95);
     const pending = { email: 'pending@x.sa', password: 'student-pass' };
     await call('register', { body: { ...pending, name: 'Student', level: 'R1', scfhs: '4' } });
     const student = (await review('students')).data.find(u => u.email === pending.email);
+    for (const route of ['exam/list', 'exam/t1', 'exam/t1/proctor/token', 'exam/t1/review/token']) {
+      assert.equal((await call(route, { cookie })).status, 403);
+    }
+    assert.equal((await call('exam/t1/start', { cookie, body: {} })).status, 403);
+    assert.equal((await call('exam/list')).status, 200);
+    assert.equal((await call('exam/list', { cookie: tr })).status, 200);
+    const reset = (uid, currentPassword = credentials.password) => review('student-password/' + uid, { currentPassword });
+    const director = (await call('me', { cookie: admin })).data.user;
+    for (const target of [student, director, reviewer, users[0]]) assert.equal((await reset(target.id)).status, 404);
     const activate = 'activate/' + student.id;
     assert.equal((await call('admin/' + activate, { cookie: tr, body: {} })).status, 403);
     assert.equal((await review(activate, { role: 'admin', vip: true })).status, 200);
-    const activated = (await call('login', { body: pending })).data;
+    const originalLogin = await call('login', { body: pending });
+    const activated = originalLogin.data;
     assert.equal(activated.role, 'trainee');
     assert.equal(activated.activatedBy, credentials.email.toLowerCase());
     assert.ok(!activated.vip);
     assert.equal((await review(activate, {})).status, 409);
+    assert.equal((await reset(student.id, 'incorrect')).status, 403);
+    assert.equal((await call('admin/student-password/' + student.id, { cookie: tr, body: {} })).status, 403);
+    const issued = await reset(student.id);
+    assert.equal(issued.status, 200);
+    assert.equal((await call('me', { cookie: originalLogin.cookie })).status, 401);
+    assert.equal((await call('login', { body: pending })).status, 401);
+    const tempLogin = { email: pending.email, password: issued.data.temporary };
+    const prompt = await call('login', { body: tempLogin });
+    assert.ok(prompt.data.changeRequired && !prompt.cookie);
+    const newLogin = await call('login', { body: { ...tempLogin, newPassword: 'replaced-student-password' } });
+    assert.equal(newLogin.data.role, 'trainee');
+    assert.equal((await call('login', { body: tempLogin })).status, 401);
     await call('admin/users/' + student.id, { cookie: admin, body: { status: 'disabled' } });
     assert.equal((await review(activate, {})).status, 409);
+    assert.equal((await reset(student.id)).status, 404);
     assert.equal((await review('evaluator-password', {})).status, 403);
     const issue = body => call('admin/evaluator-password', { cookie: admin, body });
     assert.equal((await issue({})).status, 409);
@@ -102,6 +150,20 @@ test('register → activate → submit → grade', async () => {
     const signedIn = await call('login', { body: { ...first, newPassword: 'replacement-password' } });
     assert.equal(signedIn.data.role, 'evaluator');
     assert.equal((await call('login', { body: first })).status, 401);
+    const other = await call('login', { body: { email: credentials.email, password: 'replacement-password' } });
+    const change = (currentPassword, newPassword, session = signedIn.cookie) => call('change-password', {
+      cookie: session, body: { currentPassword, newPassword, userId: users[0].id },
+    });
+    assert.equal((await change('12345678', 'some-password', tr)).status, 403);
+    assert.equal((await change('wrong', 'new-private-password')).status, 403);
+    assert.equal((await change('replacement-password', 'short')).status, 400);
+    assert.equal((await change('replacement-password', 'replacement-password')).status, 400);
+    assert.equal((await change('replacement-password', 'new-private-password')).status, 200);
+    assert.equal((await call('me', { cookie: other.cookie })).status, 401);
+    assert.equal((await call('me', { cookie: signedIn.cookie })).status, 200);
+    assert.equal((await call('login', { body: { email: credentials.email, password: 'replacement-password' } })).status, 401);
+    assert.equal((await call('login', { body: { email: credentials.email, password: 'new-private-password' } })).status, 200);
+    assert.equal((await call('login', { body: { email: 't@x.sa', password: '12345678' } })).status, 200);
     assert.equal((await setRole(false)).data.role, 'trainee');
     assert.equal((await call('admin/students', { cookie: signedIn.cookie })).status, 401);
     assert.equal((await review('students')).status, 401);
